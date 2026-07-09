@@ -1,0 +1,10 @@
+name: splatting_gsplat
+render_mode: RGB
+rasterize_mode: antialiased
+use_covariances: true
+packed: true
+eps2d: 0.1
+sparse_grad: false
+absgrad: false
+channel_chunk: 32
+scale_invariant: false

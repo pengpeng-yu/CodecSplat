@@ -1,0 +1,51 @@
+name: codecsplat
+
+num_depth_candidates: 128
+num_surfaces: 1
+
+gaussian_adapter:
+  gaussian_scale_min: 1e-10
+  gaussian_scale_max: 3.
+  sh_degree: 2
+  exp_scale_bias: 4.
+  no_rotate_sh: false
+  no_sh_mask: false
+
+# Input alignment
+downscale_factor: 4
+shim_patch_size: 4
+
+# monodepth
+monodepth_vit_type: vits
+
+# return depth
+supervise_intermediate_depth: true
+return_depth: true
+
+# mv_unimatch
+num_scales: 1
+upsample_factor: 4
+lowest_feature_resolution: 4
+depth_unet_channels: 128
+grid_sample_disable_cudnn: false
+local_mv_match: 2
+
+# color branch
+init_sh_input_img: false
+gaussian_regressor_channels: 64
+
+# only depth
+train_depth_only: false
+
+# feature codec path
+enable_feature_codec: false
+enable_depth_guided_mv_refiner: false
+enable_post_vae_mv_refiner: false
+codec_loss_weight: 1.0
+codec_depth_loss_weight: 0.1
+codec_lmb_range: [16.0, 1024.0]
+codec_eval_use_bitstream: false
+freeze_legacy_modules_for_codec: false
+deflate_feature_ablation: false
+deflate_feature_dtype: float16
+deflate_feature_level: 9

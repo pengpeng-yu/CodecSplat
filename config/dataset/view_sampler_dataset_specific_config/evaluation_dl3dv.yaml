@@ -1,0 +1,7 @@
+# @package _global_
+
+dataset:
+  image_shape: [256, 448]
+  view_sampler:
+    index_path: assets/dl3dv_evaluation/dl3dv_start_0_distance_40_ctx_8v_tgt_8v.json
+    num_context_views: 8
