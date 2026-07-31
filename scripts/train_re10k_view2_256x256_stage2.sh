@@ -1,4 +1,4 @@
-# Stage 2: codec training. Batch size 4 x 4GPUs
+# Stage 2: codec training. Batch size 4 x 4 GPUs
 python -m src.main +experiment=re10k \
 data_loader.train.batch_size=4 \
 data_loader.train.num_workers=6 \

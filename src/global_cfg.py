@@ -13,7 +13,3 @@ def get_cfg() -> DictConfig:
 def set_cfg(new_cfg: DictConfig) -> None:
     global cfg
     cfg = new_cfg
-
-
-def get_seed() -> int:
-    return cfg.seed

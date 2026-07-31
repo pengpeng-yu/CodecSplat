@@ -32,11 +32,9 @@ dataset:
   roots: [datasets/RE10K-Torch-360p]
   near: 0.5
   far: 100.
-  baseline_scale_bounds: false
-  make_baseline_1: false
   train_times_per_scene: 1
   highres: false
 
 test:
-  eval_time_skip_steps: 5
+  eval_time_skip_steps: 0
   compute_scores: true

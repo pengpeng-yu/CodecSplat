@@ -2,10 +2,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
-import moviepy.editor as mpy
 import torch
 import wandb
-from einops import pack, rearrange, repeat, einsum
+from einops import rearrange, repeat, einsum
 from jaxtyping import Float
 from pytorch_lightning import LightningModule
 from pytorch_lightning.loggers.wandb import WandbLogger
@@ -24,7 +23,7 @@ from ..dataset.types import BatchedExample
 from ..dataset import DatasetCfg
 from ..evaluation.metrics import compute_lpips, compute_psnr, compute_ssim
 from ..global_cfg import get_cfg
-from ..loss import Loss
+from ..loss import Loss, LossLpips
 from ..misc.benchmarker import Benchmarker
 from ..misc.image_io import prep_image, save_image, save_video
 from ..misc.LocalLogger import LocalLogger
@@ -61,7 +60,6 @@ class OptimizerCfg:
 
 @dataclass
 class TestCfg:
-    output_path: Path
     compute_scores: bool
     save_image: bool
     save_video: bool
@@ -72,6 +70,7 @@ class TestCfg:
     save_depth_concat_img: bool
     save_depth_npy: bool
     save_gaussian: bool
+    save_bitstream: bool
     render_chunk_size: int | None
     stabilize_camera: bool
     stab_camera_kernel: int
@@ -86,13 +85,11 @@ class TrainCfg:
     print_log_every_n_steps: int
     eval_model_every_n_val: int
     eval_data_length: int
-    eval_deterministic: bool
     eval_time_skip_steps: int
     eval_save_model: bool
     l1_loss: bool
     intermediate_loss_weight: float
     no_viz_video: bool
-    viz_depth: bool
     forward_depth_only: bool
     train_ignore_large_loss: float
 
@@ -152,8 +149,26 @@ class ModelWrapper(LightningModule):
             self.test_step_outputs = {}
             self.time_skip_steps_dict = {"encoder": 0, "decoder": 0}
 
-    def _feature_codec_enabled(self) -> bool:
-        return bool(getattr(getattr(self.encoder, "cfg", None), "enable_feature_codec", False))
+    @torch.no_grad()
+    def compute_lpips(
+        self,
+        ground_truth: Float[Tensor, "batch channel height width"],
+        predicted: Float[Tensor, "batch channel height width"],
+    ) -> Float[Tensor, " batch"]:
+        for loss_fn in self.losses:
+            if isinstance(loss_fn, LossLpips):
+                with torch.autocast(
+                    device_type=predicted.device.type,
+                    enabled=False,
+                ):
+                    value = loss_fn.lpips_on_device(predicted.device).forward(
+                        ground_truth.float(),
+                        predicted.float(),
+                        normalize=True,
+                    )
+                return value[:, 0, 0, 0]
+
+        return compute_lpips(ground_truth, predicted)
 
     def _codec_loss_weight(self) -> float:
         return float(getattr(getattr(self.encoder, "cfg", None), "codec_loss_weight", 1.0))
@@ -232,7 +247,7 @@ class ModelWrapper(LightningModule):
 
         # Run the model.
         encoder_output = self.encoder(
-            batch["context"], self.global_step, False, scene_names=batch["scene"]
+            batch["context"], self.global_step, scene_names=batch["scene"]
         )
         (
             gaussians,
@@ -307,11 +322,11 @@ class ModelWrapper(LightningModule):
         target_gt = batch["target"]["image"]
 
         # Compute metrics.
-        psnr_probabilistic = compute_psnr(
+        psnr = compute_psnr(
             rearrange(target_gt, "b v c h w -> (b v) c h w"),
             rearrange(output.color, "b v c h w -> (b v) c h w"),
         )
-        self.log("train/psnr", psnr_probabilistic.mean())
+        self.log("train/psnr", psnr.mean())
 
         # Compute and log loss.
         total_loss_per_sample = torch.zeros(batch_size, device=target_gt.device, dtype=target_gt.dtype)
@@ -505,7 +520,6 @@ class ModelWrapper(LightningModule):
         # save input views for visualization
         if self.test_cfg.save_input_images:
             (scene,) = batch["scene"]
-            self.test_cfg.output_path = os.path.join(get_cfg()["output_dir"], "metrics")
             path = Path(get_cfg()["output_dir"])
 
             input_images = batch["context"]["image"][0]  # [V, 3, H, W]
@@ -524,8 +538,8 @@ class ModelWrapper(LightningModule):
             encoder_output = self.encoder(
                 batch["context"],
                 self.global_step,
-                deterministic=False,
                 visualization_dump=visualization_dump,
+                return_bitstream=self.test_cfg.save_bitstream,
             )
             (
                 gaussians,
@@ -546,6 +560,7 @@ class ModelWrapper(LightningModule):
                     "codec_decompress_seconds",
                     "codec_camera_num_bytes",
                     "codec_feature_num_bytes",
+                    "codec_estimated_feature_num_bytes",
                     "codec_latent_feature_num_bytes",
                     "codec_depth_num_bytes",
                     "codec_feature_raw_num_bytes",
@@ -554,6 +569,18 @@ class ModelWrapper(LightningModule):
                     metric_value = encoder_output.get(metric_name)
                     if metric_value is not None:
                         codec_extra_metrics[metric_name] = metric_value
+
+        if self.test_cfg.save_bitstream:
+            if not isinstance(encoder_output, dict) or "bitstream" not in encoder_output:
+                raise RuntimeError(
+                    "test.save_bitstream=true requires an enabled learned feature codec."
+                )
+            scene = batch["scene"][0]
+            bitstream_path = (
+                Path(get_cfg()["output_dir"]) / "bitstreams" / f"{scene}.bin"
+            )
+            bitstream_path.parent.mkdir(parents=True, exist_ok=True)
+            bitstream_path.write_bytes(encoder_output["bitstream"])
 
         # save gaussians
         if self.test_cfg.save_gaussian:
@@ -635,7 +662,6 @@ class ModelWrapper(LightningModule):
                     )
 
         (scene,) = batch["scene"]
-        self.test_cfg.output_path = os.path.join(get_cfg()["output_dir"], "metrics")
         path = Path(get_cfg()["output_dir"])
 
         # save depth
@@ -746,7 +772,7 @@ class ModelWrapper(LightningModule):
                     compute_ssim(rgb_gt, rgb).mean().item()
                 )
                 self.test_step_outputs[f"lpips"].append(
-                    compute_lpips(rgb_gt, rgb).mean().item()
+                    self.compute_lpips(rgb_gt, rgb).mean().item()
                 )
                 if codec_bpp is not None:
                     self.test_step_outputs[f"codec_bpp"].append(codec_bpp.item())
@@ -758,7 +784,7 @@ class ModelWrapper(LightningModule):
                     self.test_step_outputs[metric_name].append(metric_value.item())
 
     def on_test_end(self) -> None:
-        out_dir = Path(self.test_cfg.output_path)
+        out_dir = Path(get_cfg()["output_dir"]) / "metrics"
         saved_scores = {}
         if self.test_cfg.compute_scores:
             self.benchmarker.dump_memory(out_dir / "peak_memory.json")
@@ -805,7 +831,6 @@ class ModelWrapper(LightningModule):
         gaussians_softmax = self.encoder(
             batch["context"],
             self.global_step,
-            deterministic=False,
         )
         (
             gaussians_softmax,
@@ -837,7 +862,7 @@ class ModelWrapper(LightningModule):
             for tag, rgb in zip(("val",), (rgb_softmax,)):
                 psnr = compute_psnr(rgb_gt, rgb).mean()
                 self.log(f"val/psnr_{tag}", psnr)
-                lpips = compute_lpips(rgb_gt, rgb).mean()
+                lpips = self.compute_lpips(rgb_gt, rgb).mean()
                 self.log(f"val/lpips_{tag}", lpips)
                 ssim = compute_ssim(rgb_gt, rgb).mean()
                 self.log(f"val/ssim_{tag}", ssim)
@@ -954,20 +979,15 @@ class ModelWrapper(LightningModule):
         full_testsets = self.trainer.datamodule.test_dataloader(
             dataset_cfg=self.eval_data_cfg
         )
-        scores_dict = {}
+        scores_dict: dict[str, list[float]] = {}
 
         if not self.train_cfg.forward_depth_only:
             for score_tag in ("psnr", "ssim", "lpips"):
-                scores_dict[score_tag] = {}
-                for method_tag in ("deterministic", "probabilistic"):
-                    scores_dict[score_tag][method_tag] = []
+                scores_dict[score_tag] = []
 
         # evaluate depth
-        if self.train_cfg.viz_depth:
-            for score_tag in ("abs_rel", "rmse", "a1"):
-                scores_dict[score_tag] = {}
-                for method_tag in ("deterministic", "probabilistic"):
-                    scores_dict[score_tag][method_tag] = []
+        for score_tag in ("abs_rel", "rmse", "a1"):
+            scores_dict[score_tag] = []
 
         self.benchmarker.clear_history()
         time_skip_first_n_steps = min(
@@ -992,103 +1012,53 @@ class ModelWrapper(LightningModule):
                 time_skip_steps_dict["decoder"] += v
 
             with self.benchmarker.time("encoder"):
-                gaussians_probabilistic = self.encoder(
+                encoder_output = self.encoder(
                     batch["context"],
                     self.global_step,
-                    deterministic=False,
                 )
                 (
-                    gaussians_probabilistic,
+                    gaussians,
                     pred_depths,
                     _,
                     _,
                     _,
                     _,
                     _,
-                    codec_num_bytes_probabilistic,
-                    codec_bpp_probabilistic,
-                ) = self._unpack_encoder_output(gaussians_probabilistic)
+                    codec_num_bytes,
+                    codec_bpp,
+                ) = self._unpack_encoder_output(encoder_output)
 
             if not self.train_cfg.forward_depth_only:
                 with self.benchmarker.time("decoder", num_calls=v):
-                    output_probabilistic = self.decoder.forward(
-                        gaussians_probabilistic,
+                    output = self.decoder.forward(
+                        gaussians,
                         batch["target"]["extrinsics"],
                         batch["target"]["intrinsics"],
                         batch["target"]["near"],
                         batch["target"]["far"],
                         (h, w),
                     )
-                rgbs = [output_probabilistic.color[0]]
-                tags = ["probabilistic"]
-
-                if self.train_cfg.eval_deterministic:
-                    gaussians_deterministic = self.encoder(
-                        batch["context"],
-                        self.global_step,
-                        deterministic=True,
-                    )
-                    (
-                        gaussians_deterministic,
-                        _,
-                        _,
-                        _,
-                        _,
-                        _,
-                        _,
-                        codec_num_bytes_deterministic,
-                        codec_bpp_deterministic,
-                    ) = self._unpack_encoder_output(
-                        gaussians_deterministic
-                    )
-                    output_deterministic = self.decoder.forward(
-                        gaussians_deterministic,
-                        batch["target"]["extrinsics"],
-                        batch["target"]["intrinsics"],
-                        batch["target"]["near"],
-                        batch["target"]["far"],
-                        (h, w),
-                    )
-                    rgbs.append(output_deterministic.color[0])
-                    tags.append("deterministic")
 
                 # Compute validation metrics.
                 rgb_gt = batch["target"]["image"][0]
-                for tag, rgb in zip(tags, rgbs):
-                    scores_dict["psnr"][tag].append(
-                        compute_psnr(rgb_gt, rgb).mean().item()
-                    )
-                    scores_dict["lpips"][tag].append(
-                        compute_lpips(rgb_gt, rgb).mean().item()
-                    )
-                    scores_dict["ssim"][tag].append(
-                        compute_ssim(rgb_gt, rgb).mean().item()
-                    )
+                rgb = output.color[0]
+                scores_dict["psnr"].append(compute_psnr(rgb_gt, rgb).mean().item())
+                scores_dict["lpips"].append(
+                    self.compute_lpips(rgb_gt, rgb).mean().item()
+                )
+                scores_dict["ssim"].append(compute_ssim(rgb_gt, rgb).mean().item())
 
-                if codec_bpp_probabilistic is not None:
-                    scores_dict.setdefault("codec_bpp", {}).setdefault(
-                        "probabilistic", []
-                    ).append(codec_bpp_probabilistic.item())
-                if codec_num_bytes_probabilistic is not None:
-                    scores_dict.setdefault("codec_num_bytes", {}).setdefault(
-                        "probabilistic", []
-                    ).append(codec_num_bytes_probabilistic.item())
-                if self.train_cfg.eval_deterministic:
-                    if codec_bpp_deterministic is not None:
-                        scores_dict.setdefault("codec_bpp", {}).setdefault(
-                            "deterministic", []
-                        ).append(codec_bpp_deterministic.item())
-                    if codec_num_bytes_deterministic is not None:
-                        scores_dict.setdefault("codec_num_bytes", {}).setdefault(
-                            "deterministic", []
-                        ).append(codec_num_bytes_deterministic.item())
+                if codec_bpp is not None:
+                    scores_dict.setdefault("codec_bpp", []).append(codec_bpp.item())
+                if codec_num_bytes is not None:
+                    scores_dict.setdefault("codec_num_bytes", []).append(
+                        codec_num_bytes.item()
+                    )
 
         # summarise scores and log to logger
-        for score_tag, methods in scores_dict.items():
-            for method_tag, cur_scores in methods.items():
-                if len(cur_scores) > 0:
-                    cur_mean = sum(cur_scores) / len(cur_scores)
-                    self.log(f"test/{score_tag}", cur_mean)
+        for score_tag, scores in scores_dict.items():
+            if scores:
+                self.log(f"test/{score_tag}", sum(scores) / len(scores))
         # summarise run time
         for tag, times in self.benchmarker.execution_times.items():
             times = times[int(time_skip_steps_dict[tag]) :]
@@ -1208,10 +1178,8 @@ class ModelWrapper(LightningModule):
         smooth: bool = True,
         loop_reverse: bool = True,
     ) -> None:
-        # Render probabilistic estimate of scene.
-        gaussians_prob = self.encoder(batch["context"], self.global_step, False)
-        # gaussians_det = self.encoder(batch["context"], self.global_step, True)
-        gaussians_prob, _, _, _, _, _, _, _, _ = self._unpack_encoder_output(gaussians_prob)
+        encoder_output = self.encoder(batch["context"], self.global_step)
+        gaussians, _, _, _, _, _, _, _, _ = self._unpack_encoder_output(encoder_output)
 
         t = torch.linspace(0, 1, num_frames, dtype=torch.float32, device=self.device)
         if smooth:
@@ -1231,44 +1199,38 @@ class ModelWrapper(LightningModule):
 
         near = repeat(batch["context"]["near"][:, 0], "b -> b v", v=num_frames)
         far = repeat(batch["context"]["far"][:, 0], "b -> b v", v=num_frames)
-        output_prob = self.decoder.forward(
-            gaussians_prob, extrinsics, intrinsics, near, far, (h, w), "depth"
+        output = self.decoder.forward(
+            gaussians, extrinsics, intrinsics, near, far, (h, w), "depth"
         )
-        images_prob = [
+        predictions = [
             vcat(rgb, depth)
-            for rgb, depth in zip(output_prob.color[0], depth_map(output_prob.depth[0]))
+            for rgb, depth in zip(output.color[0], depth_map(output.depth[0]))
         ]
 
         images = [
-            add_border(
-                hcat(
-                    add_label(image_prob, "Prediction"),
-                )
-            )
-            for image_prob, _ in zip(images_prob, images_prob)
+            add_border(hcat(add_label(prediction, "Prediction")))
+            for prediction in predictions
         ]
 
         video = torch.stack(images)
-        video = (video.clip(min=0, max=1) * 255).type(torch.uint8).cpu().numpy()
         if loop_reverse:
-            video = pack([video, video[::-1][1:-1]], "* c h w")[0]
-        visualizations = {
-            f"video/{name}": wandb.Video(video[None], fps=30, format="mp4")
-        }
+            video = torch.cat((video, video.flip(0)[1:-1]), dim=0)
 
-        # Since the PyTorch Lightning doesn't support video logging, log to wandb directly.
-        try:
-            wandb.log(visualizations)
-        except Exception:
+        key = f"video/{name}"
+        if isinstance(self.logger, WandbLogger):
+            video_uint8 = (
+                (video.clip(min=0, max=1) * 255).type(torch.uint8).cpu().numpy()
+            )
+            wandb.log(
+                {key: wandb.Video(video_uint8[None], fps=30, format="mp4")}
+            )
+        else:
             assert isinstance(self.logger, LocalLogger)
-            for key, value in visualizations.items():
-                tensor = value._prepare_video(value.data)
-                clip = mpy.ImageSequenceClip(list(tensor), fps=value._fps)
-                dir = self.logger.log_path / key
-                dir.mkdir(exist_ok=True, parents=True)
-                clip.write_videofile(
-                    str(dir / f"{self.global_step:0>6}.mp4"), logger=None
-                )
+            save_video(
+                list(video),
+                self.logger.log_path / key / f"{self.global_step:0>6}.mp4",
+                fps=30,
+            )
 
     def configure_optimizers(self):
         if self.optimizer_cfg.lr_monodepth > 0:

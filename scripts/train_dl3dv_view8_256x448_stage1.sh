@@ -18,7 +18,6 @@ model.encoder.num_scales=2 \
 model.encoder.upsample_factor=4 \
 model.encoder.lowest_feature_resolution=8 \
 model.encoder.monodepth_vit_type=vitb \
-model.encoder.init_sh_input_img=false \
 model.encoder.enable_feature_codec=false \
 model.encoder.enable_depth_guided_mv_refiner=true \
 model.encoder.enable_post_vae_mv_refiner=false \

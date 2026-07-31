@@ -129,10 +129,10 @@ Equivalent single-dataset shell scripts are also provided:
 
 ```bash
 # DL3DV 8-view 256x448 evaluation.
-lmb=1024 bash scripts/test_dl3dv_view8_256x448.sh
+lmb=1024.0 bash scripts/test_dl3dv_view8_256x448.sh
 
 # RealEstate10K 2-view 256x256 evaluation.
-lmb=1024 bash scripts/test_re10k_view2_256x256.sh
+lmb=1024.0 bash scripts/test_re10k_view2_256x256.sh
 ```
 
 Useful test flags:
@@ -142,10 +142,16 @@ Useful test flags:
 - `test.save_input_images=true`: save context/input views.
 - `test.save_depth=true`: save predicted depths.
 - `test.save_gaussian=true`: save reconstructed Gaussian primitives as PLY.
+- `test.save_bitstream=true`: save each complete scene bitstream under
+  `output_dir/bitstreams`. Learned-codec evaluation always reconstructs from
+  the complete scene bitstream; this flag only controls whether it is written
+  to disk.
+- `model.encoder.codec_estimated_feature_num_bytes=true`: additionally
+  estimate the feature-stream size from the entropy model. This excludes
+  bitstream headers, packing overhead, and camera metadata.
 - `test.save_video=true`: save rendered target-view sequences as MP4 when the
   evaluation index contains consecutive frames.
 - `model.encoder.codec_lmb_range=[L,L]`: evaluate a fixed rate point L.
-- `model.encoder.codec_eval_use_bitstream=true`: run actual compress/decompress bitstream evaluation.
 
 ## Video Rendering
 
@@ -165,7 +171,6 @@ test.compute_scores=false \
 test.render_chunk_size=10 \
 test.stabilize_camera=true \
 model.encoder.codec_lmb_range=[1024.0,1024.0] \
-model.encoder.codec_eval_use_bitstream=true \
 checkpointing.pretrained_model=/path/to/dl3dv_codec_checkpoint.ckpt \
 checkpointing.no_strict_load=true \
 output_dir=outputs/codecsplat_video_smoke

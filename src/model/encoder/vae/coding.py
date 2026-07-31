@@ -1,14 +1,9 @@
-import sys
-import json
-import math
-import pickle
-import struct
 import io
-from typing import Tuple, List, Optional
-import numpy as np
+import math
+from typing import List, Optional
+
 import torch
 import torch.nn.functional as F
-import torchvision.transforms.functional as tvf
 
 
 def concat_bytes_list(bytes_list: List[bytes], bs_io: io.BytesIO = None) -> Optional[bytes]:
@@ -80,27 +75,6 @@ def split_bytes_list(concat_bytes: Optional[bytes], bytes_list_len: int,
     if bytes_given:
         bs_io.close()
     return bytes_list
-
-
-def pad_divisible_by(img, div=64):
-    """ Pad a PIL.Image such that both its sides are divisible by `div`
-
-    Args:
-        img (PIL.Image): input image
-        div (int, optional): denominator. Defaults to 64.
-
-    Returns:
-        PIL.Image: padded image
-    """
-    h_old, w_old = img.height, img.width
-    if (h_old % div == 0) and (w_old % div == 0):
-        return img
-    h_tgt = round(div * math.ceil(h_old / div))
-    w_tgt = round(div * math.ceil(w_old / div))
-    # left, top, right, bottom
-    padding = (0, 0, (w_tgt - w_old), (h_tgt - h_old))
-    padded = tvf.pad(img, padding=padding, padding_mode='edge')
-    return padded
 
 
 @torch.compiler.disable

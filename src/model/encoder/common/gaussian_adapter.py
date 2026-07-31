@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 import torch
-from einops import einsum, rearrange
+from einops import rearrange
 from jaxtyping import Float
 from torch import Tensor, nn
 import torch.nn.functional as F
@@ -129,19 +129,6 @@ class GaussianAdapter(nn.Module):
             rotations=rotations.broadcast_to((*scales.shape[:-1], 4)),
             rotations_unnorm=rotations_unnorm.broadcast_to((*scales.shape[:-1], 4)),
         )
-
-    def get_scale_multiplier(
-        self,
-        intrinsics: Float[Tensor, "*#batch 3 3"],
-        pixel_size: Float[Tensor, "*#batch 2"],
-        multiplier: float = 0.1,
-    ) -> Float[Tensor, " *batch"]:
-        xy_multipliers = multiplier * einsum(
-            intrinsics[..., :2, :2].inverse(),
-            pixel_size,
-            "... i j, j -> ... i",
-        )
-        return xy_multipliers.sum(dim=-1)
 
     @property
     def d_sh(self) -> int:

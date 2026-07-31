@@ -32,8 +32,6 @@ loss:
 dataset:
   near: 0.5
   far: 200.
-  baseline_scale_bounds: false
-  make_baseline_1: false
   min_views: 0
   max_views: 0
   highres: false

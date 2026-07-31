@@ -69,8 +69,8 @@ class EncoderCodecSplatCfg:
     codec_loss_weight: float = 1.0
     codec_depth_loss_weight: float = 0.1
     codec_lmb_range: List[float] = field(default_factory=lambda: [16.0, 1024.0])
-    codec_eval_use_bitstream: bool = False
     freeze_legacy_modules_for_codec: bool = False
+    codec_estimated_feature_num_bytes: bool = False
 
     # Test-only ablation: entropy-code the stage-1 latent feature/depth tensors
     # with plain deflate instead of using the learned VAE codec.
@@ -212,26 +212,35 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         self,
         context: dict,
         global_step: int,
-        deterministic: bool = False,
         visualization_dump: Optional[dict] = None,
         scene_names: Optional[list] = None,
+        return_bitstream: bool = False,
     ):
-        if (
-            self.feature_codec is not None
-            and not self.training
-            and self.cfg.codec_eval_use_bitstream
-        ):
+        if self.training:
+            return self.normal_forward(
+                context,
+                global_step,
+                visualization_dump=visualization_dump,
+                scene_names=scene_names,
+            )
+        if self.cfg.deflate_feature_ablation:
+            return self.deflate_feature_forward(
+                context,
+                global_step,
+                visualization_dump=visualization_dump,
+                scene_names=scene_names,
+            )
+        if self.feature_codec is not None:
             return self.codec_forward(
                 context,
                 global_step,
-                deterministic=deterministic,
                 visualization_dump=visualization_dump,
                 scene_names=scene_names,
+                return_bitstream=return_bitstream,
             )
         return self.normal_forward(
             context,
             global_step,
-            deterministic=deterministic,
             visualization_dump=visualization_dump,
             scene_names=scene_names,
         )
@@ -315,7 +324,7 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         }
 
     @torch.no_grad()
-    def deflate_feature_roundtrip(
+    def run_deflate_feature_ablation(
         self,
         context: dict,
         features: torch.Tensor,
@@ -569,7 +578,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         state: dict,
         codec_depth_targets: Optional[torch.Tensor] = None,
     ):
-        device = state["device"]
         b = state["b"]
         v = state["v"]
 
@@ -746,9 +754,9 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         self,
         context: dict,
         global_step: int,
-        deterministic: bool = False,
         visualization_dump: Optional[dict] = None,
         scene_names: Optional[list] = None,
+        return_bitstream: bool = False,
     ):
         b = context["image"].shape[0]
         assert b == 1, "Codec bitstream evaluation currently supports batch size 1."
@@ -764,6 +772,19 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
             torch.cuda.synchronize(input_device)
         encode_context_seconds = time.perf_counter() - encode_context_start
         assert "depth_only_result" not in state, "Codec bitstream evaluation needs feature latents."
+
+        estimated_feature_num_bytes = None
+        if self.cfg.codec_estimated_feature_num_bytes:
+            estimated_feature_bpp, _, _ = self.feature_codec.train_forward(
+                state["out"],
+                lmb=self.feature_codec.cfg.lmb,
+            )
+            feature_height, feature_width = state["out"].shape[-2:]
+            estimated_feature_num_bytes = (
+                estimated_feature_bpp.float().sum()
+                * float(feature_height * feature_width)
+                / 8.0
+            )
 
         bytestream, compress_stats = self.compress(context, state["out"])
         gaussians, depths, codec_decode_context, decompress_stats = self.decompress(
@@ -806,13 +827,80 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         }
         if self.cfg.return_depth:
             result["depths"] = depths
+        if estimated_feature_num_bytes is not None:
+            result["codec_estimated_feature_num_bytes"] = (
+                estimated_feature_num_bytes
+            )
+        if return_bitstream:
+            result["bitstream"] = bytestream
+        return result
+
+    @torch.no_grad()
+    def deflate_feature_forward(
+        self,
+        context: dict,
+        global_step: int,
+        visualization_dump: Optional[dict] = None,
+        scene_names: Optional[list] = None,
+    ):
+        assert not self.training
+        assert self.feature_codec is None
+        assert context["image"].shape[0] == 1, (
+            "Deflate feature evaluation currently supports batch size 1."
+        )
+
+        state = self.encode_context_features(context)
+        assert "depth_only_result" not in state, (
+            "Deflate feature evaluation needs Gaussian-generation features."
+        )
+
+        device = state["device"]
+        out, depth, deflate_stats = self.run_deflate_feature_ablation(
+            context,
+            state["out"],
+            state["depth"],
+        )
+        state["depth"] = depth
+        state["depth_preds"] = [*state["depth_preds"][:-1], depth]
+
+        depth_flat = rearrange(depth, "b v h w -> (b v) () h w")
+        assert self.gs_decoder is not None
+        gaussians_raw = self.gs_decoder(out, depth_flat)
+        gaussians, depths = self.adapt_gaussians(
+            context,
+            context,
+            gaussians_raw,
+            depth,
+            state,
+            visualization_dump,
+        )
+
+        codec_num_bytes = torch.tensor(
+            deflate_stats["codec_num_bytes"],
+            device=device,
+            dtype=torch.float32,
+        )
+        total_pixels_per_scene = out.shape[-2] * out.shape[-1]
+        result = {
+            "gaussians": gaussians,
+            "codec_num_bytes": codec_num_bytes,
+            "codec_bpp": codec_num_bytes * 8.0 / float(total_pixels_per_scene),
+        }
+        result.update(
+            {
+                name: torch.tensor(value, device=device, dtype=torch.float32)
+                for name, value in deflate_stats.items()
+                if name != "codec_num_bytes"
+            }
+        )
+        if self.cfg.return_depth:
+            result["depths"] = depths
         return result
 
     def normal_forward(
         self,
         context: dict,
         global_step: int,
-        deterministic: bool = False,
         visualization_dump: Optional[dict] = None,
         scene_names: Optional[list] = None,
     ):
@@ -820,7 +908,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         if "depth_only_result" in state:
             return state["depth_only_result"]
 
-        device = state["device"]
         b = state["b"]
         v = state["v"]
         out = state["out"]
@@ -828,30 +915,21 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
 
         codec_loss = None
         codec_lmb = None
-        codec_num_bytes = None
-        codec_bpp = None
         codec_depth_targets = None
         codec_depth_loss_pred = None
         codec_depth_loss_target = None
-        codec_extra_metrics = {}
 
         if self.feature_codec is not None:
+            assert self.training, (
+                "Learned codec evaluation must use the complete bitstream path."
+            )
             codec_depth_targets = state["teacher_depth"].detach()
-            if self.training:
-                scene_lmb = self.feature_codec.sample_lmb(b, out.device)
-                view_lmb = repeat(scene_lmb, "b -> (b v)", v=v)
-                codec_loss, out_hat, _ = self.feature_codec(out, lmb=view_lmb)
-                codec_loss = rearrange(codec_loss, "(b v) -> b v", b=b, v=v)
-                codec_loss = codec_loss.sum(dim=1)
-                codec_lmb = scene_lmb
-            else:
-                _, out_hat, codec_num_bytes_per_view = self.feature_codec(out)
-                codec_num_bytes_per_scene = rearrange(
-                    codec_num_bytes_per_view, "(b v) -> b v", b=b, v=v
-                ).sum(dim=1)
-                codec_num_bytes = codec_num_bytes_per_scene.mean()
-                total_pixels_per_scene = out.shape[-2] * out.shape[-1]
-                codec_bpp = codec_num_bytes * 8.0 / float(total_pixels_per_scene)
+            scene_lmb = self.feature_codec.sample_lmb(b, out.device)
+            view_lmb = repeat(scene_lmb, "b -> (b v)", v=v)
+            codec_loss, out_hat, _ = self.feature_codec(out, lmb=view_lmb)
+            codec_loss = rearrange(codec_loss, "(b v) -> b v", b=b, v=v)
+            codec_loss = codec_loss.sum(dim=1)
+            codec_lmb = scene_lmb
 
             gaussians_raw, depth, codec_depth_loss_pred, codec_depth_loss_target = (
                 self.decode_codec_features(
@@ -863,28 +941,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
             )
             adapter_context = context
         else:
-            codec_depth_targets = None
-            if self.cfg.deflate_feature_ablation and not self.training:
-                out, depth, deflate_stats = self.deflate_feature_roundtrip(
-                    context,
-                    out,
-                    depth,
-                )
-                state["depth"] = depth
-                state["depth_preds"] = [*state["depth_preds"][:-1], depth]
-                codec_num_bytes = torch.tensor(
-                    deflate_stats["codec_num_bytes"],
-                    device=device,
-                    dtype=torch.float32,
-                )
-                total_pixels_per_scene = out.shape[-2] * out.shape[-1]
-                codec_bpp = codec_num_bytes * 8.0 / float(total_pixels_per_scene)
-                codec_extra_metrics = {
-                    name: torch.tensor(value, device=device, dtype=torch.float32)
-                    for name, value in deflate_stats.items()
-                    if name != "codec_num_bytes"
-                }
-
             depth_flat = rearrange(depth, "b v h w -> (b v) () h w")
             assert self.gs_decoder is not None
             gaussians_raw = self.gs_decoder(out, depth_flat)
@@ -900,11 +956,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         )
         if self.cfg.return_depth:
             result = {"gaussians": gaussians, "depths": depths}
-            if codec_num_bytes is not None:
-                result["codec_num_bytes"] = codec_num_bytes
-            if codec_bpp is not None:
-                result["codec_bpp"] = codec_bpp
-            result.update(codec_extra_metrics)
             if codec_depth_targets is not None:
                 result["codec_depth_targets"] = codec_depth_targets
             if codec_depth_loss_pred is not None:
@@ -913,15 +964,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
                 result["codec_depth_loss_target"] = codec_depth_loss_target
             if codec_loss is not None:
                 return result, codec_loss, codec_lmb
-            return result
-
-        if codec_num_bytes is not None or codec_bpp is not None:
-            result = {"gaussians": gaussians}
-            if codec_num_bytes is not None:
-                result["codec_num_bytes"] = codec_num_bytes
-            if codec_bpp is not None:
-                result["codec_bpp"] = codec_bpp
-            result.update(codec_extra_metrics)
             return result
 
         if codec_loss is not None:
@@ -939,7 +981,3 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
             return batch
 
         return data_shim
-
-    @property
-    def sampler(self):
-        return None

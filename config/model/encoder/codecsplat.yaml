@@ -44,8 +44,8 @@ enable_post_vae_mv_refiner: false
 codec_loss_weight: 1.0
 codec_depth_loss_weight: 0.1
 codec_lmb_range: [16.0, 1024.0]
-codec_eval_use_bitstream: false
 freeze_legacy_modules_for_codec: false
+codec_estimated_feature_num_bytes: false
 deflate_feature_ablation: false
 deflate_feature_dtype: float16
 deflate_feature_level: 9

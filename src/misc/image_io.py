@@ -1,8 +1,8 @@
 import io
 from pathlib import Path
 from typing import Union
+
 import imageio.v2 as imageio
-import skvideo.io
 
 import numpy as np
 import torch
@@ -78,38 +78,19 @@ def load_image(
 def save_video(
     images: list[FloatImage],
     path: Union[Path, str],
-    fps: None | int = None
+    fps: None | int = None,
 ) -> None:
-    """Save an image. Assumed to be in range 0-1."""
+    """Save a video whose input frames are assumed to be in range 0-1."""
 
-    # Create the parent directory if it doesn't already exist.
     path = Path(path)
     path.parent.mkdir(exist_ok=True, parents=True)
 
-    # Save the image.
-    # Image.fromarray(prep_image(image)).save(path)
-    frames = []
-    for image in images:
-        frames.append(prep_image(image))
-
-    outputdict = {'-pix_fmt': 'yuv420p', '-crf': '0',
-                  '-vf': f'setpts=1.*PTS'}
-                  
-    if fps is not None:
-        outputdict.update({'-r': str(fps)})
-
-    try:
-        writer = skvideo.io.FFmpegWriter(str(path), outputdict=outputdict)
-        for frame in frames:
-            writer.writeFrame(frame)
-        writer.close()
-    except Exception:
-        with imageio.get_writer(
-            str(path),
-            fps=fps or 30,
-            codec="libx264",
-            pixelformat="yuv420p",
-            output_params=["-crf", "0"],
-        ) as writer:
-            for frame in frames:
-                writer.append_data(frame)
+    with imageio.get_writer(
+        str(path),
+        fps=fps or 30,
+        codec="libx264",
+        pixelformat="yuv420p",
+        output_params=["-crf", "0"],
+    ) as writer:
+        for image in images:
+            writer.append_data(prep_image(image))

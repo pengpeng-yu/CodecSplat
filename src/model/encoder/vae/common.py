@@ -38,14 +38,6 @@ def conv_k3s1(in_ch, out_ch, zero_bias=True, zero_weights=False):
     return get_conv(in_ch, out_ch, 3, 1, 1, zero_bias, zero_weights)
 
 
-def conv_k5s1(in_ch, out_ch, zero_bias=True, zero_weights=False):
-    return get_conv(in_ch, out_ch, 5, 1, 2, zero_bias, zero_weights)
-
-
-def conv_k3s2(in_ch, out_ch):
-    return get_conv(in_ch, out_ch, kernel_size=3, stride=2, padding=1)
-
-
 def patch_downsample(in_ch, out_ch, rate=2):
     return get_conv(in_ch, out_ch, kernel_size=rate, stride=rate, padding=0)
 

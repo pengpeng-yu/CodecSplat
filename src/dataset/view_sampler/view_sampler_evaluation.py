@@ -8,10 +8,15 @@ from dacite import Config, from_dict
 from jaxtyping import Float, Int64
 from torch import Tensor
 
-from ...evaluation.evaluation_index_generator import IndexEntry
 from ...misc.step_tracker import StepTracker
 from ..types import Stage
 from .view_sampler import ViewSampler
+
+
+@dataclass
+class IndexEntry:
+    context: tuple[int, ...]
+    target: tuple[int, ...]
 
 
 @dataclass

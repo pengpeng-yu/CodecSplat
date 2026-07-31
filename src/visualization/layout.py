@@ -102,7 +102,7 @@ def overlay(
     selector[main_dim] = main_slice
     selector[cross_dim] = cross_slice
     result = base.clone()
-    result[selector] = overlay
+    result[tuple(selector)] = overlay
     return result
 
 

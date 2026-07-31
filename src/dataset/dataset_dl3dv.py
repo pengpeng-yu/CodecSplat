@@ -26,9 +26,7 @@ from .view_sampler import ViewSampler
 class DatasetDL3DVCfg(DatasetCfgCommon):
     name: Literal["dl3dv"]
     roots: list[Path]
-    baseline_epsilon: float
     max_fov: float
-    make_baseline_1: bool
     augment: bool
     test_len: int
     test_chunk_interval: int
@@ -38,10 +36,7 @@ class DatasetDL3DVCfg(DatasetCfgCommon):
     skip_bad_shape: bool = True
     near: float = -1.0
     far: float = -1.0
-    baseline_scale_bounds: bool = True
     shuffle_val: bool = True
-    no_mix_test_set: bool = True
-    load_depth: bool = False
     min_views: int = 0
     max_views: int = 0
     highres: bool = False
@@ -398,4 +393,3 @@ class DatasetDL3DV(IterableDataset):
             # set a very large value here to ensure the validation keep going
             # and do not exhaust; it will be wrap to length 1 anyway.
             return int(1e10)
-

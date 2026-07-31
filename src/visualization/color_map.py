@@ -22,7 +22,7 @@ def apply_color_map(
 def apply_color_map_to_image(
     image: Float[Tensor, "*batch height width"],
     color_map: str = "inferno",
-) -> Float[Tensor, "*batch 3 height with"]:
+) -> Float[Tensor, "*batch 3 height width"]:
     image = apply_color_map(image, color_map)
     return rearrange(image, "... h w c -> ... c h w")
 

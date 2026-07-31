@@ -20,7 +20,7 @@ class Encoder(nn.Module, ABC, Generic[T]):
     def forward(
         self,
         context: BatchedViews,
-        deterministic: bool,
+        global_step: int,
     ) -> Gaussians:
         pass
 

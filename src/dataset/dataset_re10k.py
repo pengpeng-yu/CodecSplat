@@ -26,16 +26,13 @@ from .view_sampler import ViewSampler
 class DatasetRE10kCfg(DatasetCfgCommon):
     name: Literal["re10k"]
     roots: list[Path]
-    baseline_epsilon: float
     max_fov: float
-    make_baseline_1: bool
     augment: bool
     test_len: int
     test_chunk_interval: int
     skip_bad_shape: bool = True
     near: float = -1.0
     far: float = -1.0
-    baseline_scale_bounds: bool = True
     shuffle_val: bool = True
     train_times_per_scene: int = 1
     highres: bool = False

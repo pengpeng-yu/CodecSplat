@@ -68,7 +68,8 @@ def load_images(image_dir: Path) -> dict[int, UInt8[Tensor, "..."]]:
 
 def load_metadata(metadata_path: Path) -> Metadata:
     blender2opencv = np.array(
-        [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, 1]]
+        [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, 1]],
+        dtype=np.float64,
     )
 
     # Keep the legacy field for compatibility with existing processed chunks.
@@ -93,7 +94,10 @@ def load_metadata(metadata_path: Path) -> Metadata:
 
         # DL3DV transforms are stored as Blender camera-to-world matrices.
         # The training code expects OpenCV world-to-camera matrices.
-        opencv_c2w = np.array(frame["transform_matrix"]) @ blender2opencv
+        opencv_c2w = (
+            np.asarray(frame["transform_matrix"], dtype=np.float64)
+            @ blender2opencv
+        )
         camera.extend(np.linalg.inv(opencv_c2w)[:3].flatten().tolist())
         cameras.append(np.array(camera))
 

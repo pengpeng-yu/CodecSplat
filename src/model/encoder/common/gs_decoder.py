@@ -81,8 +81,8 @@ class GaussianLatentDepthDecoder(nn.Module):
         return_inverse: bool = False,
         return_normalized_inverse: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, ...]:
-        inv_depth_logits = self.inv_depth_logits(latent)
         with torch.autocast(device_type=latent.device.type, enabled=False):
+            inv_depth_logits = self.inv_depth_logits(latent.float())
             near = near.float().clamp_min(torch.finfo(torch.float32).eps)
             far = far.float().clamp_min(torch.finfo(torch.float32).eps)
             inv_min = far.reciprocal()
