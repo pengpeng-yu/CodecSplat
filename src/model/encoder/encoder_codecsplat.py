@@ -578,6 +578,7 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         state: dict,
         codec_depth_targets: Optional[torch.Tensor] = None,
     ):
+        device = state["device"]
         b = state["b"]
         v = state["v"]
 
