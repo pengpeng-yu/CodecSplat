@@ -8,6 +8,8 @@ from plyfile import PlyData, PlyElement
 from scipy.spatial.transform import Rotation as R
 from torch import Tensor
 
+from ..misc.sh_rotation import rotate_sh
+
 
 def construct_list_of_attributes(num_rest: int) -> list[str]:
     attributes = ["x", "y", "z", "nx", "ny", "nz"]
@@ -34,19 +36,45 @@ def export_ply(
     align_to_view: bool = False,
 ):
     path = Path(path)
-    rotations = rotations / rotations.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    with torch.autocast(device_type=means.device.type, enabled=False):
+        means = means.float()
+        scales = scales.float()
+        rotations = rotations.float()
+        harmonics = harmonics.float()
+        opacities = opacities.float()
+        extrinsics = extrinsics.to(means)
+        rotations = rotations / rotations.norm(dim=-1, keepdim=True).clamp_min(1e-8)
 
-    if align_to_view:
-        view_rotation = extrinsics[:3, :3].inverse()
-        means = einsum(view_rotation, means, "i j, ... j -> ... i")
-        rotations = R.from_quat(rotations.detach().cpu().numpy()).as_matrix()
-        rotations = view_rotation.detach().cpu().numpy() @ rotations
-        rotations = R.from_matrix(rotations).as_quat()
-    else:
-        rotations = rotations.detach().cpu().numpy()
+        if align_to_view:
+            view_rotation = extrinsics[:3, :3].transpose(-1, -2)
+            view_origin = extrinsics[:3, 3]
+            means = einsum(
+                view_rotation,
+                means - view_origin,
+                "i j, ... j -> ... i",
+            )
+            harmonics = rotate_sh(harmonics, view_rotation)
+            rotations = R.from_quat(rotations.detach().cpu().numpy()).as_matrix()
+            rotations = view_rotation.detach().cpu().numpy() @ rotations
+            rotations = R.from_matrix(rotations).as_quat()
+        else:
+            rotations = rotations.detach().cpu().numpy()
 
-    x, y, z, w = rearrange(rotations, "g xyzw -> xyzw g")
-    rotations = np.stack((w, x, y, z), axis=-1)
+        x, y, z, w = rearrange(rotations, "g xyzw -> xyzw g")
+        rotations = np.stack((w, x, y, z), axis=-1)
+        means = means.detach().cpu().numpy()
+        normals = np.zeros_like(means)
+        harmonics_dc = harmonics[..., 0].detach().cpu().contiguous().numpy()
+        harmonics_rest = (
+            harmonics[..., 1:].flatten(start_dim=1).detach().cpu().contiguous().numpy()
+        )
+        logit_opacities = (
+            torch.logit(opacities[..., None].clamp(1e-6, 1 - 1e-6))
+            .detach()
+            .cpu()
+            .numpy()
+        )
+        log_scales = scales.clamp_min(1e-12).log().detach().cpu().numpy()
 
     num_rest = 3 * (harmonics.shape[-1] - 1)
     dtype_full = [
@@ -54,15 +82,12 @@ def export_ply(
     ]
     elements = np.empty(means.shape[0], dtype=dtype_full)
     attributes = (
-        means.detach().cpu().numpy(),
-        torch.zeros_like(means).detach().cpu().numpy(),
-        harmonics[..., 0].detach().cpu().contiguous().numpy(),
-        harmonics[..., 1:].flatten(start_dim=1).detach().cpu().contiguous().numpy(),
-        torch.logit(opacities[..., None].clamp(1e-6, 1 - 1e-6))
-        .detach()
-        .cpu()
-        .numpy(),
-        scales.clamp_min(1e-12).log().detach().cpu().numpy(),
+        means,
+        normals,
+        harmonics_dc,
+        harmonics_rest,
+        logit_opacities,
+        log_scales,
         rotations,
     )
     attributes = np.concatenate(attributes, axis=1)

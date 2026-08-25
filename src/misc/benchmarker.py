@@ -11,9 +11,17 @@ import torch
 class Benchmarker:
     def __init__(self):
         self.execution_times = defaultdict(list)
+        self.memory_stats_reset = False
+
+    def reset_memory_stats(self) -> None:
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+        self.memory_stats_reset = True
 
     @contextmanager
     def time(self, tag: str, num_calls: int = 1):
+        if not self.memory_stats_reset:
+            self.reset_memory_stats()
         try:
             start_time = time()
             yield
@@ -38,3 +46,4 @@ class Benchmarker:
 
     def clear_history(self) -> None:
         self.execution_times = defaultdict(list)
+        self.reset_memory_stats()

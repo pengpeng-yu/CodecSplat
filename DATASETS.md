@@ -14,8 +14,9 @@ datasets
 │   │   └── ...
 ├── DL3DV-Benchmark
 │   ├── 0a1b7c20...
-│   │   ├── images_8  # 270x480
-│   │   └── transforms.json
+│   │   └── nerfstudio
+│   │       ├── images_8  # 270x480
+│   │       └── transforms.json
 │   └── ...
 ├── RE10K-Torch-360p
 │   ├── train

@@ -87,8 +87,9 @@ datasets
 │   │   └── ...
 ├── DL3DV-Benchmark
 │   ├── 0a1b7c20...
-│   │   ├── images_8  # 270x480
-│   │   └── transforms.json
+│   │   └── nerfstudio
+│   │       ├── images_8  # 270x480
+│   │       └── transforms.json
 │   └── ...
 ├── RE10K-Torch-360p
 │   ├── train
@@ -165,15 +166,33 @@ dataset.view_sampler.num_context_views=12 \
 dataset.view_sampler.index_path=assets/dl3dv_start_0_distance_100_ctx_12v_video.json \
 dataset.roots=[datasets/DL3DV-Benchmark-480P-Processed] \
 dataset.image_shape=[256,448] \
-dataset.test_len=1 \
+dataset.test_len=-1 \
+dataset.test_chunk_interval=1 \
+data_loader.test.batch_size=1 \
+data_loader.test.num_workers=4 \
 test.save_video=true \
 test.compute_scores=false \
 test.render_chunk_size=10 \
 test.stabilize_camera=true \
+model.encoder.num_scales=2 \
+model.encoder.upsample_factor=4 \
+model.encoder.lowest_feature_resolution=8 \
+model.encoder.monodepth_vit_type=vitb \
+model.encoder.enable_feature_codec=true \
+model.encoder.enable_depth_guided_mv_refiner=true \
+model.encoder.enable_post_vae_mv_refiner=true \
 model.encoder.codec_lmb_range=[1024.0,1024.0] \
-checkpointing.pretrained_model=/path/to/dl3dv_codec_checkpoint.ckpt \
-checkpointing.no_strict_load=true \
-output_dir=outputs/codecsplat_video_smoke
+model.encoder.supervise_intermediate_depth=false \
+model/decoder=splatting_gsplat \
+model.decoder.use_covariances=true \
+model.decoder.rasterize_mode=antialiased \
+model.decoder.eps2d=0.1 \
+model.decoder.packed=true \
+model.decoder.scale_invariant=false \
+trainer.precision=bf16-mixed \
+checkpointing.pretrained_model="pretrained/codecsplat-base-dl3dv-256x448-view8-075062d0.pth" \
+wandb.mode=disabled \
+output_dir="outputs/video_render/dl3dv_view12_lmb1024.0"
 ```
 
 ## Training

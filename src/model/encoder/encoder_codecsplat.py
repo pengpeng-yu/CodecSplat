@@ -53,9 +53,6 @@ class EncoderCodecSplatCfg:
     supervise_intermediate_depth: bool
     return_depth: bool
 
-    # only depth
-    train_depth_only: bool
-
     # monodepth config
     monodepth_vit_type: str
 
@@ -108,16 +105,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         self.feature_codec = None
         self.gs_decoder = None
         self.codec_depth_head = None
-
-        if self.cfg.train_depth_only:
-            assert not cfg.enable_feature_codec, "train_depth_only does not support feature codec."
-            assert not cfg.enable_depth_guided_mv_refiner, (
-                "train_depth_only does not support depth-guided MV refiner."
-            )
-            assert not cfg.enable_post_vae_mv_refiner, (
-                "train_depth_only does not support post-VAE MV refiner."
-            )
-            return
 
         # upsample features to the original resolution
         model_configs = {
@@ -509,20 +496,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         depth_preds = results_dict['depth_preds']
         depth = depth_preds[-1]
 
-        if self.cfg.train_depth_only:
-            depths = rearrange(depth, "b v h w -> b v (h w) () ()")
-            if self.cfg.supervise_intermediate_depth and len(depth_preds) > 1:
-                num_depths = len(depth_preds)
-                intermediate_depths = torch.cat(depth_preds[:(num_depths - 1)], dim=0)
-                intermediate_depths = rearrange(
-                    intermediate_depths, "b v h w -> b v (h w) () ()"
-                )
-                depths = torch.cat((intermediate_depths, depths), dim=0)
-            depths = rearrange(
-                depths, "b v (h w) srf s -> b v h w srf s", h=h, w=w
-            ).squeeze(-1).squeeze(-1)
-            return {"depth_only_result": {"gaussians": None, "depths": depths}}
-
         features = self.feature_upsampler(
             results_dict["features_mono_intermediate"],
             cnn_features=results_dict["features_cnn_all_scales"][::-1],
@@ -906,9 +879,6 @@ class EncoderCodecSplat(Encoder[EncoderCodecSplatCfg]):
         scene_names: Optional[list] = None,
     ):
         state = self.encode_context_features(context)
-        if "depth_only_result" in state:
-            return state["depth_only_result"]
-
         b = state["b"]
         v = state["v"]
         out = state["out"]

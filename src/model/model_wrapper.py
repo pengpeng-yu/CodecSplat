@@ -90,7 +90,6 @@ class TrainCfg:
     l1_loss: bool
     intermediate_loss_weight: float
     no_viz_video: bool
-    forward_depth_only: bool
     train_ignore_large_loss: float
 
 
@@ -505,17 +504,12 @@ class ModelWrapper(LightningModule):
         if self.step_tracker is not None:
             self.step_tracker.set_step(self.global_step)
 
-        if self.global_step == 5 and self.global_rank == 0:
-            os.system("nvidia-smi")
-
         return total_loss
 
     def test_step(self, batch, batch_idx):
         batch: BatchedExample = self.data_shim(batch)
         b, v, _, h, w = batch["target"]["image"].shape
         assert b == 1
-
-        pred_depths = None
 
         # save input views for visualization
         if self.test_cfg.save_input_images:
@@ -543,7 +537,7 @@ class ModelWrapper(LightningModule):
             )
             (
                 gaussians,
-                pred_depths,
+                _,
                 _,
                 _,
                 _,
@@ -595,83 +589,78 @@ class ModelWrapper(LightningModule):
                 align_to_view=self.test_cfg.gaussian_export_align_to_view,
             )
 
-        if not self.train_cfg.forward_depth_only:
-            with self.benchmarker.time("decoder", num_calls=v):
+        with self.benchmarker.time("decoder", num_calls=v):
+            camera_poses = batch["target"]["extrinsics"]
 
-                camera_poses = batch["target"]["extrinsics"]
+            if self.test_cfg.stabilize_camera:
+                stable_poses = render_stabilization_path(
+                    camera_poses[0].detach().cpu().numpy(),
+                    k_size=self.test_cfg.stab_camera_kernel,
+                )
 
-                if self.test_cfg.stabilize_camera:
-                    stable_poses = render_stabilization_path(
-                        camera_poses[0].detach().cpu().numpy(),
-                        k_size=self.test_cfg.stab_camera_kernel,
+                stable_poses = list(
+                    map(
+                        lambda x: np.concatenate(
+                            (x, np.array([[0.0, 0.0, 0.0, 1.0]])), axis=0
+                        ),
+                        stable_poses,
                     )
+                )
+                stable_poses = torch.from_numpy(np.stack(stable_poses, axis=0)).to(
+                    camera_poses
+                )
+                camera_poses = stable_poses.unsqueeze(0)
 
-                    stable_poses = list(
-                        map(
-                            lambda x: np.concatenate(
-                                (x, np.array([[0.0, 0.0, 0.0, 1.0]])), axis=0
-                            ),
-                            stable_poses,
-                        )
-                    )
-                    stable_poses = torch.from_numpy(np.stack(stable_poses, axis=0)).to(
-                        camera_poses
-                    )
-                    camera_poses = stable_poses.unsqueeze(0)
+            if self.test_cfg.render_chunk_size is not None:
+                chunk_size = self.test_cfg.render_chunk_size
+                num_chunks = math.ceil(camera_poses.shape[1] / chunk_size)
 
-                if self.test_cfg.render_chunk_size is not None:
-                    chunk_size = self.test_cfg.render_chunk_size
-                    num_chunks = math.ceil(camera_poses.shape[1] / chunk_size)
+                output = None
+                for i in range(num_chunks):
+                    start = chunk_size * i
+                    end = chunk_size * (i + 1)
 
-                    output = None
-                    for i in range(num_chunks):
-                        start = chunk_size * i
-                        end = chunk_size * (i + 1)
+                    render_intrinsics = batch["target"]["intrinsics"]
+                    render_near = batch["target"]["near"]
+                    render_far = batch["target"]["far"]
 
-                        render_intrinsics = batch["target"]["intrinsics"]
-                        render_near = batch["target"]["near"]
-                        render_far = batch["target"]["far"]
-
-                        curr_output = self.decoder.forward(
-                            gaussians,
-                            camera_poses[:, start:end],
-                            render_intrinsics[:, start:end],
-                            render_near[:, start:end],
-                            render_far[:, start:end],
-                            (h, w),
-                            depth_mode=None,
-                        )
-
-                        if i == 0:
-                            output = curr_output
-                        else:
-                            # ignore depth
-                            output.color = torch.cat(
-                                (output.color, curr_output.color), dim=1
-                            )
-
-                else:
-                    output = self.decoder.forward(
+                    curr_output = self.decoder.forward(
                         gaussians,
-                        camera_poses,
-                        batch["target"]["intrinsics"],
-                        batch["target"]["near"],
-                        batch["target"]["far"],
+                        camera_poses[:, start:end],
+                        render_intrinsics[:, start:end],
+                        render_near[:, start:end],
+                        render_far[:, start:end],
                         (h, w),
                         depth_mode=None,
                     )
+
+                    if i == 0:
+                        output = curr_output
+                    else:
+                        # ignore depth
+                        output.color = torch.cat(
+                            (output.color, curr_output.color), dim=1
+                        )
+
+            else:
+                output = self.decoder.forward(
+                    gaussians,
+                    camera_poses,
+                    batch["target"]["intrinsics"],
+                    batch["target"]["near"],
+                    batch["target"]["far"],
+                    (h, w),
+                    depth_mode=None,
+                )
 
         (scene,) = batch["scene"]
         path = Path(get_cfg()["output_dir"])
 
         # save depth
         if self.test_cfg.save_depth:
-            if self.train_cfg.forward_depth_only:
-                depth = pred_depths[0].cpu().detach()  # [V, H, W]
-            else:
-                depth = (
-                    visualization_dump["depth"][0, :, :, :, 0, 0].cpu().detach()
-                )  # [V, H, W]
+            depth = (
+                visualization_dump["depth"][0, :, :, :, 0, 0].cpu().detach()
+            )  # [V, H, W]
 
             index = batch["context"]["index"][0]
 
@@ -713,9 +702,6 @@ class ModelWrapper(LightningModule):
                 os.makedirs(save_dir, exist_ok=True)
                 Image.fromarray(concat).save(save_path)
 
-            if self.train_cfg.forward_depth_only:
-                return
-
         images_prob = output.color[0]
         rgb_gt = batch["target"]["image"][0]
 
@@ -745,43 +731,42 @@ class ModelWrapper(LightningModule):
                 self.time_skip_steps_dict["encoder"] += 1
                 self.time_skip_steps_dict["decoder"] += v
 
-            if not self.train_cfg.forward_depth_only:
-                rgb = images_prob
+            rgb = images_prob
 
-                if f"psnr" not in self.test_step_outputs:
-                    self.test_step_outputs[f"psnr"] = []
-                if f"ssim" not in self.test_step_outputs:
-                    self.test_step_outputs[f"ssim"] = []
-                if f"lpips" not in self.test_step_outputs:
-                    self.test_step_outputs[f"lpips"] = []
-                if codec_bpp is not None and f"codec_bpp" not in self.test_step_outputs:
-                    self.test_step_outputs[f"codec_bpp"] = []
-                if (
-                    codec_num_bytes is not None
-                    and f"codec_num_bytes" not in self.test_step_outputs
-                ):
-                    self.test_step_outputs[f"codec_num_bytes"] = []
-                for metric_name in codec_extra_metrics:
-                    if metric_name not in self.test_step_outputs:
-                        self.test_step_outputs[metric_name] = []
+            if f"psnr" not in self.test_step_outputs:
+                self.test_step_outputs[f"psnr"] = []
+            if f"ssim" not in self.test_step_outputs:
+                self.test_step_outputs[f"ssim"] = []
+            if f"lpips" not in self.test_step_outputs:
+                self.test_step_outputs[f"lpips"] = []
+            if codec_bpp is not None and f"codec_bpp" not in self.test_step_outputs:
+                self.test_step_outputs[f"codec_bpp"] = []
+            if (
+                codec_num_bytes is not None
+                and f"codec_num_bytes" not in self.test_step_outputs
+            ):
+                self.test_step_outputs[f"codec_num_bytes"] = []
+            for metric_name in codec_extra_metrics:
+                if metric_name not in self.test_step_outputs:
+                    self.test_step_outputs[metric_name] = []
 
-                self.test_step_outputs[f"psnr"].append(
-                    compute_psnr(rgb_gt, rgb).mean().item()
+            self.test_step_outputs[f"psnr"].append(
+                compute_psnr(rgb_gt, rgb).mean().item()
+            )
+            self.test_step_outputs[f"ssim"].append(
+                compute_ssim(rgb_gt, rgb).mean().item()
+            )
+            self.test_step_outputs[f"lpips"].append(
+                self.compute_lpips(rgb_gt, rgb).mean().item()
+            )
+            if codec_bpp is not None:
+                self.test_step_outputs[f"codec_bpp"].append(codec_bpp.item())
+            if codec_num_bytes is not None:
+                self.test_step_outputs[f"codec_num_bytes"].append(
+                    codec_num_bytes.item()
                 )
-                self.test_step_outputs[f"ssim"].append(
-                    compute_ssim(rgb_gt, rgb).mean().item()
-                )
-                self.test_step_outputs[f"lpips"].append(
-                    self.compute_lpips(rgb_gt, rgb).mean().item()
-                )
-                if codec_bpp is not None:
-                    self.test_step_outputs[f"codec_bpp"].append(codec_bpp.item())
-                if codec_num_bytes is not None:
-                    self.test_step_outputs[f"codec_num_bytes"].append(
-                        codec_num_bytes.item()
-                    )
-                for metric_name, metric_value in codec_extra_metrics.items():
-                    self.test_step_outputs[metric_name].append(metric_value.item())
+            for metric_name, metric_value in codec_extra_metrics.items():
+                self.test_step_outputs[metric_name].append(metric_value.item())
 
     def on_test_end(self) -> None:
         out_dir = Path(get_cfg()["output_dir"]) / "metrics"
@@ -846,30 +831,29 @@ class ModelWrapper(LightningModule):
             gaussians_softmax
         )
 
-        if not self.train_cfg.forward_depth_only:
-            output_softmax = self.decoder.forward(
-                gaussians_softmax,
-                batch["target"]["extrinsics"],
-                batch["target"]["intrinsics"],
-                batch["target"]["near"],
-                batch["target"]["far"],
-                (h, w),
-            )
-            rgb_softmax = output_softmax.color[0]
+        output_softmax = self.decoder.forward(
+            gaussians_softmax,
+            batch["target"]["extrinsics"],
+            batch["target"]["intrinsics"],
+            batch["target"]["near"],
+            batch["target"]["far"],
+            (h, w),
+        )
+        rgb_softmax = output_softmax.color[0]
 
-            # Compute validation metrics.
-            rgb_gt = batch["target"]["image"][0]
-            for tag, rgb in zip(("val",), (rgb_softmax,)):
-                psnr = compute_psnr(rgb_gt, rgb).mean()
-                self.log(f"val/psnr_{tag}", psnr)
-                lpips = self.compute_lpips(rgb_gt, rgb).mean()
-                self.log(f"val/lpips_{tag}", lpips)
-                ssim = compute_ssim(rgb_gt, rgb).mean()
-                self.log(f"val/ssim_{tag}", ssim)
-            if codec_bpp is not None:
-                self.log("val/codec_bpp", codec_bpp)
-            if codec_num_bytes is not None:
-                self.log("val/codec_num_bytes", codec_num_bytes)
+        # Compute validation metrics.
+        rgb_gt = batch["target"]["image"][0]
+        for tag, rgb in zip(("val",), (rgb_softmax,)):
+            psnr = compute_psnr(rgb_gt, rgb).mean()
+            self.log(f"val/psnr_{tag}", psnr)
+            lpips = self.compute_lpips(rgb_gt, rgb).mean()
+            self.log(f"val/lpips_{tag}", lpips)
+            ssim = compute_ssim(rgb_gt, rgb).mean()
+            self.log(f"val/ssim_{tag}", ssim)
+        if codec_bpp is not None:
+            self.log("val/codec_bpp", codec_bpp)
+        if codec_num_bytes is not None:
+            self.log("val/codec_num_bytes", codec_num_bytes)
 
         # viz depth
         if pred_depths is not None:
@@ -911,26 +895,25 @@ class ModelWrapper(LightningModule):
                 caption=batch["scene"],
             )
 
-        if not self.train_cfg.forward_depth_only:
-            # Construct comparison image.
-            comparison = hcat(
-                add_label(vcat(*batch["context"]["image"][0]), "Context"),
-                add_label(vcat(*rgb_gt), "Target (Ground Truth)"),
-                add_label(vcat(*rgb_softmax), "Target (Prediction)"),
-            )
-            self.logger.log_image(
-                "comparison",
-                [prep_image(add_border(comparison))],
-                step=self.global_step,
-                caption=batch["scene"],
-            )
+        # Construct comparison image.
+        comparison = hcat(
+            add_label(vcat(*batch["context"]["image"][0]), "Context"),
+            add_label(vcat(*rgb_gt), "Target (Ground Truth)"),
+            add_label(vcat(*rgb_softmax), "Target (Prediction)"),
+        )
+        self.logger.log_image(
+            "comparison",
+            [prep_image(add_border(comparison))],
+            step=self.global_step,
+            caption=batch["scene"],
+        )
 
-            # Run video validation step.
-            if not self.train_cfg.no_viz_video:
-                self.render_video_interpolation(batch)
-                self.render_video_wobble(batch)
-                if self.train_cfg.extended_visualization:
-                    self.render_video_interpolation_exaggerated(batch)
+        # Run video validation step.
+        if not self.train_cfg.no_viz_video:
+            self.render_video_interpolation(batch)
+            self.render_video_wobble(batch)
+            if self.train_cfg.extended_visualization:
+                self.render_video_interpolation_exaggerated(batch)
 
     def on_validation_epoch_end(self) -> None:
         """hack to run the full validation"""
@@ -981,9 +964,8 @@ class ModelWrapper(LightningModule):
         )
         scores_dict: dict[str, list[float]] = {}
 
-        if not self.train_cfg.forward_depth_only:
-            for score_tag in ("psnr", "ssim", "lpips"):
-                scores_dict[score_tag] = []
+        for score_tag in ("psnr", "ssim", "lpips"):
+            scores_dict[score_tag] = []
 
         # evaluate depth
         for score_tag in ("abs_rel", "rmse", "a1"):
@@ -1028,32 +1010,31 @@ class ModelWrapper(LightningModule):
                     codec_bpp,
                 ) = self._unpack_encoder_output(encoder_output)
 
-            if not self.train_cfg.forward_depth_only:
-                with self.benchmarker.time("decoder", num_calls=v):
-                    output = self.decoder.forward(
-                        gaussians,
-                        batch["target"]["extrinsics"],
-                        batch["target"]["intrinsics"],
-                        batch["target"]["near"],
-                        batch["target"]["far"],
-                        (h, w),
-                    )
-
-                # Compute validation metrics.
-                rgb_gt = batch["target"]["image"][0]
-                rgb = output.color[0]
-                scores_dict["psnr"].append(compute_psnr(rgb_gt, rgb).mean().item())
-                scores_dict["lpips"].append(
-                    self.compute_lpips(rgb_gt, rgb).mean().item()
+            with self.benchmarker.time("decoder", num_calls=v):
+                output = self.decoder.forward(
+                    gaussians,
+                    batch["target"]["extrinsics"],
+                    batch["target"]["intrinsics"],
+                    batch["target"]["near"],
+                    batch["target"]["far"],
+                    (h, w),
                 )
-                scores_dict["ssim"].append(compute_ssim(rgb_gt, rgb).mean().item())
 
-                if codec_bpp is not None:
-                    scores_dict.setdefault("codec_bpp", []).append(codec_bpp.item())
-                if codec_num_bytes is not None:
-                    scores_dict.setdefault("codec_num_bytes", []).append(
-                        codec_num_bytes.item()
-                    )
+            # Compute validation metrics.
+            rgb_gt = batch["target"]["image"][0]
+            rgb = output.color[0]
+            scores_dict["psnr"].append(compute_psnr(rgb_gt, rgb).mean().item())
+            scores_dict["lpips"].append(
+                self.compute_lpips(rgb_gt, rgb).mean().item()
+            )
+            scores_dict["ssim"].append(compute_ssim(rgb_gt, rgb).mean().item())
+
+            if codec_bpp is not None:
+                scores_dict.setdefault("codec_bpp", []).append(codec_bpp.item())
+            if codec_num_bytes is not None:
+                scores_dict.setdefault("codec_num_bytes", []).append(
+                    codec_num_bytes.item()
+                )
 
         # summarise scores and log to logger
         for score_tag, scores in scores_dict.items():
@@ -1162,7 +1143,7 @@ class ModelWrapper(LightningModule):
         return self.render_video_generic(
             batch,
             trajectory_fn,
-            "interpolation_exagerrated",
+            "interpolation_exaggerated",
             num_frames=300,
             smooth=False,
             loop_reverse=False,

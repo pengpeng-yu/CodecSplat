@@ -34,9 +34,6 @@ local_mv_match: 2
 init_sh_input_img: false
 gaussian_regressor_channels: 64
 
-# only depth
-train_depth_only: false
-
 # feature codec path
 enable_feature_codec: false
 enable_depth_guided_mv_refiner: false

@@ -7,7 +7,7 @@ import cv2
 
 
 def render_stabilization_path(poses, k_size=45):
-    """Rendering stablizaed camera path."""
+    """Render a stabilized camera path."""
 
     # hwf = poses[0, :, 4:5]
     num_frames = poses.shape[0]

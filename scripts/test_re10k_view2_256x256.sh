@@ -33,6 +33,5 @@ model.decoder.packed=true \
 model.decoder.scale_invariant=false \
 trainer.precision=bf16-mixed \
 checkpointing.pretrained_model="pretrained/codecsplat-base-re10k-256x256-view2-e3a545db.pth" \
-checkpointing.no_strict_load=true \
 wandb.mode=disabled \
 output_dir="outputs/codec_eval/re10k_lmb${lmb}"

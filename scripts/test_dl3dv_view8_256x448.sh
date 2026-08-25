@@ -33,6 +33,5 @@ model.decoder.packed=true \
 model.decoder.scale_invariant=false \
 trainer.precision=bf16-mixed \
 checkpointing.pretrained_model="pretrained/codecsplat-base-dl3dv-256x448-view8-075062d0.pth" \
-checkpointing.no_strict_load=true \
 wandb.mode=disabled \
 output_dir="outputs/codec_eval/dl3dv_lmb${lmb}"

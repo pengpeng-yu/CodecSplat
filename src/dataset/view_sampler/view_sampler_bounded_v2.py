@@ -1,5 +1,5 @@
 '''
-Modifiedy from latentSplat and pixelSplat to handle extrapolate and more context views
+Modified from latentSplat and pixelSplat to handle extrapolation and more context views
 '''
 
 from dataclasses import dataclass

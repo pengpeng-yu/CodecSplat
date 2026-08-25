@@ -65,7 +65,6 @@ train:
   l1_loss: false
   intermediate_loss_weight: 0.9
   no_viz_video: false
-  forward_depth_only: false
   train_ignore_large_loss: 0.
 
 test:
