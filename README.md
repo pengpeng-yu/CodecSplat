@@ -1,7 +1,9 @@
 <p align="center">
   <h1 align="center">CodecSplat: Ultra-Compact Latent Coding for Feed-Forward 3D Gaussian Splatting</h1>
+  <h3 align="center">NeurIPS 2026</h3>
   <h3 align="center">
     <a href="https://arxiv.org/abs/2605.25563">Paper</a> |
+    <a href="https://huggingface.co/spaces/hugging-apps/codecsplat">Demo</a> |
     <a href="https://github.com/pengpeng-yu/CodecSplat">Code</a> |
     <a href="https://huggingface.co/pengpeng-yu/CodecSplat">Models</a>
   </h3>
@@ -254,10 +256,10 @@ The camera extrinsic matrices follow the OpenCV camera-to-world convention:
 If you find this project useful, please cite CodecSplat:
 
 ```bibtex
-@article{yu2026codecsplat,
+@inproceedings{yu2026codecsplat,
   title   = {CodecSplat: Ultra-Compact Latent Coding for Feed-Forward 3D Gaussian Splatting},
   author  = {Yu, Pengpeng and Jiang, Runqing and Zhang, Qi and Li, Dingquan and Wang, Jing and Guo, Yulan},
-  journal = {arXiv preprint arXiv:2605.25563},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
   year    = {2026}
 }
 ```
